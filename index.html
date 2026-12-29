@@ -43,7 +43,7 @@
 
   <button id="mic">🎤 Tap and speak</button>
   <div class="row">
-    <input id="phrase" placeholder="EB26 4477 onto Ginkgo 2" autocomplete="off">
+    <input id="phrase" placeholder="EB26 4477 onto Ginkgo 2  ·  move EB26 4477 to Luna 3" autocomplete="off">
     <button class="small" id="check">Check</button>
   </div>
   <label><input type="checkbox" id="auto"> Save right away without asking</label>
@@ -167,13 +167,14 @@ function showPreview(text, r) {
       ? ' is on ' + sayShelf(where) : ' has no shelf yet'));
     return;
   }
-  const note = r.mode === 'replace' ? 'replaces' : r.mode === 'append' ? 'adds to' : 'already there';
+  const note = r.mode === 'move' ? 'MOVE: replaces all' : r.mode === 'replace' ? 'replaces' : r.mode === 'append' ? 'adds to' : 'already there';
   showCard(`<div class="big">${r.code} → ${r.newValue}</div>
             <div class="old">was: ${r.oldValue || '(blank)'} · ${note} · ${r.tab}</div>
             ${r.mode === 'already' ? '' : '<button id="save">Save</button>'}`);
   speak(r.mode === 'already'
     ? sayCode(r.code) + ' is already on ' + sayShelf(r.shelf)
-    : sayCode(r.code) + ' to ' + sayShelf(r.shelf) + '. Tap save.');
+    : (r.mode === 'move' ? 'Move ' : '') + sayCode(r.code) + ' to ' + sayShelf(r.shelf) +
+      (r.mode === 'move' ? ', replacing ' + sayShelf(r.oldValue) : r.mode === 'append' ? ', added to ' + sayShelf(r.oldValue) : '') + '. Tap save.');
   const b = $('save'); if (b) b.onclick = () => save(pendingPhrase);
 }
 
@@ -185,7 +186,7 @@ function save(text) {
     showCard(`<div class="big">✓ ${r.code} → ${r.newValue}</div>
               <div class="old">${already ? 'Already on that shelf. Nothing changed.' : 'Saved and logged.'}</div>`);
     speak(already ? sayCode(r.code) + ' was already there. Nothing changed.'
-                  : 'Saved. ' + sayCode(r.code) + ' on ' + sayShelf(r.newValue));
+                  : (r.mode === 'move' ? 'Moved. ' : 'Saved. ') + sayCode(r.code) + ' on ' + sayShelf(r.newValue));
     if (!already) addHistory(r);
     $('phrase').value = '';
   }).catch(showError);
