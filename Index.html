@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inventory Voice</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #f4f4f2; color: #1d1d1b; }
+  h1 { font-size: 18px; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
+  #mic { width: 100%; height: 96px; border: 0; border-radius: 16px; font-size: 22px; font-weight: 600;
+         background: #2f6f4e; color: #fff; }
+  #mic.listening { background: #b33a2b; }
+  .row { display: flex; gap: 8px; margin-top: 12px; }
+  #phrase { flex: 1; font-size: 18px; padding: 10px; border: 1px solid #bbb; border-radius: 10px; min-width: 0; }
+  button.small { font-size: 16px; padding: 10px 14px; border-radius: 10px; border: 1px solid #999; background: #fff; }
+  #card { margin-top: 14px; padding: 14px; border-radius: 12px; background: #fff; display: none; }
+  #card .big { font-size: 20px; font-weight: 600; }
+  #card .old { color: #777; }
+  #save { width: 100%; margin-top: 12px; height: 56px; font-size: 18px; border: 0; border-radius: 12px;
+          background: #1d1d1b; color: #fff; }
+  .err { color: #b33a2b; }
+  label { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 15px; }
+  #history { margin-top: 18px; }
+  .h { background: #fff; padding: 10px 12px; border-radius: 10px; margin-bottom: 8px;
+       display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px; }
+  .h.undone { opacity: .45; text-decoration: line-through; }
+  #settings { display: none; background: #fff; padding: 14px; border-radius: 12px; margin-bottom: 12px; }
+  #settings input { width: 100%; box-sizing: border-box; font-size: 15px; padding: 8px; margin: 4px 0 10px;
+                    border: 1px solid #bbb; border-radius: 8px; }
+</style>
+</head>
+<body>
+  <h1>Inventory Voice <button class="small" id="gear" title="Settings">⚙</button></h1>
+
+  <div id="settings">
+    <div>Web app URL (ends in /exec)</div>
+    <input id="apiUrl" placeholder="https://script.google.com/macros/s/…/exec">
+    <div>API key</div>
+    <input id="apiKey" placeholder="from setupApiKey in the script editor">
+    <button class="small" id="saveSettings">Save</button>
+  </div>
+
+  <button id="mic">🎤 Tap and speak</button>
+  <div class="row">
+    <input id="phrase" placeholder="EB26 4477 onto Ginkgo 2" autocomplete="off">
+    <button class="small" id="check">Check</button>
+  </div>
+  <label><input type="checkbox" id="auto"> Save right away without asking</label>
+  <label><input type="checkbox" id="voice"> Read results out loud</label>
+
+  <div id="card"></div>
+  <div id="history"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const store = {
+  get: (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (_) { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} },
+};
+
+/* ---------- Server calls: Apps Script page or standalone page ---------- */
+const IN_APPS_SCRIPT = typeof google !== 'undefined' && google.script && google.script.run;
+
+function call(fn, ...args) {
+  if (IN_APPS_SCRIPT) {
+    return new Promise((resolve, reject) =>
+      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[fn](...args));
+  }
+  const url = store.get('apiUrl', ''), key = store.get('apiKey', '');
+  if (!url || !key) { $('settings').style.display = 'block'; return Promise.reject(new Error('Enter the web app URL and API key first.')); }
+  // text/plain body = no CORS preflight, which Apps Script can't answer.
+  return fetch(url, { method: 'POST', body: JSON.stringify({ key: key, action: fn, args: args }) })
+    .then(r => r.json())
+    .then(j => { if (!j.ok) throw new Error(j.error); return j.result; });
+}
+
+$('gear').onclick = () => { const s = $('settings'); s.style.display = s.style.display === 'block' ? 'none' : 'block'; };
+$('apiUrl').value = store.get('apiUrl', '');
+$('apiKey').value = store.get('apiKey', '');
+$('saveSettings').onclick = () => {
+  store.set('apiUrl', $('apiUrl').value.trim()); store.set('apiKey', $('apiKey').value.trim());
+  $('settings').style.display = 'none'; showCard('Settings saved.');
+};
+if (IN_APPS_SCRIPT) $('gear').style.display = 'none';
+
+/* ---------- Spoken readouts ---------- */
+$('auto').checked = store.get('autoSave', '0') === '1';
+$('voice').checked = store.get('voice', '1') === '1';
+$('auto').onchange = () => store.set('autoSave', $('auto').checked ? '1' : '0');
+$('voice').onchange = () => store.set('voice', $('voice').checked ? '1' : '0');
+
+// "EB26-4477" -> "E B 26, 44 77"; "Ginkgo-2" -> "Ginkgo 2"; "MANSELL-08" -> "Mansell 8"
+function sayCode(c) {
+  const m = String(c).match(/^([A-Z]+)(\d*)-(\d+)$/);
+  if (!m) return c;
+  const fam = m[1].length <= 3 ? m[1].split('').join(' ') : m[1].toLowerCase();
+  const n = m[3].replace(/^0+(?=\d)/, '');
+  const num = n.length === 4 ? n.slice(0, 2) + ' ' + n.slice(2) : n;
+  return fam + (m[2] ? ' ' + m[2] : '') + ', ' + num;
+}
+function sayShelf(s) {
+  return String(s || 'blank').split(',').map(x => x.trim()
+    .replace(/^([A-Za-z]+)-0*(\d+)([A-Z]?)$/, (_, a, b, c) => a.charAt(0) + a.slice(1).toLowerCase() + ' ' + b + (c ? ' ' + c : ''))
+  ).join(', and ');
+}
+function speak(text) {
+  if (!$('voice').checked || !window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'en-US'; u.rate = 1.05;
+  speechSynthesis.speak(u);
+}
+
+/* ---------- Microphone ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, pendingPhrase = null;
+
+if (SR) {
+  rec = new SR();
+  rec.lang = 'en-US';
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  rec.onresult = e => { const text = e.results[0][0].transcript; $('phrase').value = text; handle(text); };
+  rec.onend = () => { $('mic').classList.remove('listening'); $('mic').textContent = '🎤 Tap and speak'; };
+  rec.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      showError(IN_APPS_SCRIPT
+        ? 'The Apps Script page can\'t use the mic. Use the standalone page, or tap the box below and use your keyboard\'s 🎤.'
+        : 'Mic blocked. In Chrome: tap the lock icon by the address → Permissions → Microphone → Allow.');
+    } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
+      showError('Mic: ' + e.error);
+    }
+  };
+} else {
+  $('mic').textContent = 'Voice not supported here (use Chrome). Type below.';
+  $('mic').disabled = true;
+}
+
+$('mic').onclick = () => {
+  if (!rec) return;
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  $('mic').classList.add('listening'); $('mic').textContent = 'Listening…';
+  try { rec.start(); } catch (_) {}
+};
+$('check').onclick = () => handle($('phrase').value);
+$('phrase').onkeydown = e => { if (e.key === 'Enter') handle($('phrase').value); };
+
+/* ---------- Flow ---------- */
+const HAS_SHELF = /\s(onto|on to|on the|on|into|to)\s/i;
+
+function handle(text) {
+  if (!text.trim()) return;
+  if ($('auto').checked && HAS_SHELF.test(text)) return save(text);
+  showCard('Checking…');
+  call('preview', text).then(r => showPreview(text, r)).catch(showError);
+}
+
+function showPreview(text, r) {
+  pendingPhrase = text;
+  if (r.unknownShelf) return askDidYouMean(text, r);
+  if (r.lookup) {
+    showCard(`<div class="big">${r.code}</div><div>${r.oldValue || '(blank)'}</div>
+              <div class="old">${r.tab} · row ${r.row}</div>`);
+    const where = (r.oldValue || '').trim();
+    speak(sayCode(r.code) + (where && !/add.?location/i.test(where)
+      ? ' is on ' + sayShelf(where) : ' has no shelf yet'));
+    return;
+  }
+  const note = r.mode === 'replace' ? 'replaces' : r.mode === 'append' ? 'adds to' : 'already there';
+  showCard(`<div class="big">${r.code} → ${r.newValue}</div>
+            <div class="old">was: ${r.oldValue || '(blank)'} · ${note} · ${r.tab}</div>
+            ${r.mode === 'already' ? '' : '<button id="save">Save</button>'}`);
+  speak(r.mode === 'already'
+    ? sayCode(r.code) + ' is already on ' + sayShelf(r.shelf)
+    : sayCode(r.code) + ' to ' + sayShelf(r.shelf) + '. Tap save.');
+  const b = $('save'); if (b) b.onclick = () => save(pendingPhrase);
+}
+
+function save(text) {
+  showCard('Saving…');
+  call('applyUpdate', text).then(r => {
+    if (r.unknownShelf) return askDidYouMean(text, r);
+    const already = r.mode === 'already';
+    showCard(`<div class="big">✓ ${r.code} → ${r.newValue}</div>
+              <div class="old">${already ? 'Already on that shelf. Nothing changed.' : 'Saved and logged.'}</div>`);
+    speak(already ? sayCode(r.code) + ' was already there. Nothing changed.'
+                  : 'Saved. ' + sayCode(r.code) + ' on ' + sayShelf(r.newValue));
+    if (!already) addHistory(r);
+    $('phrase').value = '';
+  }).catch(showError);
+}
+
+function askDidYouMean(text, r) {
+  const codePart = text.split(/\s+(?:onto|on to|on the|on|into|to)\s+/i)[0];
+  const btns = r.suggestions.map(s => `<button class="small pick" data-s="${s}">${s}-${r.num}</button>`).join(' ');
+  showCard(`<div class="big">Heard "${r.heard}". Did you mean:</div>
+            <div class="row" style="flex-wrap:wrap">${btns}</div>
+            <div class="row"><select id="other"><option value="">Other shelf…</option></select>
+            <button class="small" id="cancel">Cancel</button></div>
+            <div class="old">Your pick is saved, so "${r.heard}" works next time.</div>`);
+  const names = r.suggestions.map(s => s.charAt(0) + s.slice(1).toLowerCase());
+  speak('I heard ' + r.heard + '. Did you mean ' +
+        names.slice(0, -1).join(', ') + (names.length > 1 ? ', or ' : '') + names[names.length - 1] + '?');
+  call('getShelfNames').then(list => {
+    const sel = $('other'); if (!sel) return;
+    list.forEach(n => { const o = document.createElement('option'); o.value = n; o.textContent = n; sel.appendChild(o); });
+  }).catch(() => {});
+  const choose = shelf => {
+    showCard('Saving alias…');
+    call('saveAlias', r.heard, shelf).then(() => {
+      const fixed = codePart + ' onto ' + shelf + ' ' + r.num;
+      $('phrase').value = fixed;
+      handle(fixed);
+    }).catch(showError);
+  };
+  document.querySelectorAll('.pick').forEach(b => b.onclick = () => choose(b.dataset.s));
+  $('other').onchange = e => { if (e.target.value) choose(e.target.value); };
+  $('cancel').onclick = () => { $('card').style.display = 'none'; };
+}
+
+function addHistory(r) {
+  const div = document.createElement('div');
+  div.className = 'h';
+  div.innerHTML = `<span>${r.code} → ${r.newValue}</span><button class="small">Undo</button>`;
+  div.querySelector('button').onclick = ev => {
+    ev.target.disabled = true;
+    call('undoUpdate', r.code, r.prefix, r.oldValue, r.newValue).then(() => {
+      div.classList.add('undone'); ev.target.remove();
+      speak('Undone. ' + sayCode(r.code) + ' is back to ' + sayShelf(r.oldValue || 'blank'));
+    }).catch(e => { ev.target.disabled = false; showError(e); });
+  };
+  $('history').prepend(div);
+}
+
+function showCard(html) { $('card').style.display = 'block'; $('card').innerHTML = html; }
+function showError(e) {
+  const msg = (e && e.message) || String(e);
+  showCard(`<div class="err">${msg}</div>`);
+  speak('Problem. ' + msg.replace(/"/g, ''));
+}
+</script>
+</body>
+</html>
