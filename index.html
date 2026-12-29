@@ -105,24 +105,32 @@ function sayShelf(s) {
     .replace(/^([A-Za-z]+)-0*(\d+)([A-Z]?)$/, (_, a, b, c) => a.charAt(0) + a.slice(1).toLowerCase() + ' ' + b + (c ? ' ' + c : ''))
   ).join(', and ');
 }
-function speak(text) {
-  if (!$('voice').checked || !window.speechSynthesis) return;
+function speak(text, then) {
+  if (!$('voice').checked || !window.speechSynthesis) { if (then) then(); return; }
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = 'en-US'; u.rate = 1.05;
+  if (then) { let done = false; u.onend = u.onerror = () => { if (!done) { done = true; then(); } }; }
   speechSynthesis.speak(u);
 }
 
 /* ---------- Microphone ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, pendingPhrase = null;
+let rec = null, pendingPhrase = null, shelfFor = null;
 
 if (SR) {
   rec = new SR();
   rec.lang = 'en-US';
   rec.interimResults = false;
   rec.maxAlternatives = 1;
-  rec.onresult = e => { const text = e.results[0][0].transcript; $('phrase').value = text; handle(text); };
+  rec.onresult = e => {
+    let text = e.results[0][0].transcript;
+    if (shelfFor) {                        // answering "Which shelf?" — just the shelf was spoken
+      text = /^\s*move\b/i.test(text) ? text : shelfFor + ' onto ' + text.replace(/^\s*(onto|on to|on|to|put it on)\s+/i, '');
+      shelfFor = null;
+    }
+    $('phrase').value = text; handle(text);
+  };
   rec.onend = () => { $('mic').classList.remove('listening'); $('mic').textContent = '🎤 Tap and speak'; };
   rec.onerror = e => {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
@@ -138,12 +146,13 @@ if (SR) {
   $('mic').disabled = true;
 }
 
-$('mic').onclick = () => {
+function listen(label) {
   if (!rec) return;
   if (window.speechSynthesis) speechSynthesis.cancel();
-  $('mic').classList.add('listening'); $('mic').textContent = 'Listening…';
+  $('mic').classList.add('listening'); $('mic').textContent = label || 'Listening…';
   try { rec.start(); } catch (_) {}
-};
+}
+$('mic').onclick = () => { shelfFor = null; listen(); };
 $('check').onclick = () => handle($('phrase').value);
 $('phrase').onkeydown = e => { if (e.key === 'Enter') handle($('phrase').value); };
 
@@ -172,6 +181,33 @@ function ebayText(eb) {
   return { html: `<div style="margin-top:8px;font-weight:600">Listed on eBay</div>${lines}<div class="old">${when.slice(3)}</div>`, say: say };
 }
 
+
+/* ---------- No shelf yet: ask which shelf ---------- */
+function askForShelf(r, e) {
+  showCard(`<div class="big">${r.code} has no shelf yet</div>
+            <div class="old">${r.oldValue || '(blank)'} · ${r.tab} · row ${r.row}</div>${e.html}
+            <div style="margin-top:10px;font-weight:600">Which shelf should it go on?</div>
+            <button class="small" id="sayShelf" style="width:100%;margin-top:8px">🎤 Say the shelf</button>
+            <div class="row"><select id="pickShelf" style="flex:1;font-size:16px"><option value="">Shelf…</option></select>
+            <input id="pickNum" placeholder="#" inputmode="text" autocapitalize="characters"
+                   style="width:64px;font-size:16px;padding:8px;border:1px solid #bbb;border-radius:8px"></div>
+            <button id="save">Put it there</button>`);
+  call('getShelfNames').then(list => {
+    const sel = $('pickShelf'); if (!sel) return;
+    list.forEach(n => { const o = document.createElement('option'); o.value = n; o.textContent = n; sel.appendChild(o); });
+  }).catch(() => {});
+  const ask = () => { shelfFor = r.code; listen('Say the shelf…'); };
+  $('sayShelf').onclick = ask;
+  $('save').onclick = () => {
+    const shelf = $('pickShelf').value, num = $('pickNum').value.trim();
+    if (!shelf || !num) return showError('Pick a shelf and type its number.');
+    handle(r.code + ' onto ' + shelf + ' ' + num);
+  };
+  // Speak the question, then start listening for the answer (needs voice readouts on).
+  speak(sayCode(r.code) + ' has no shelf yet. ' + e.say + ' Which shelf should it go on?',
+        $('voice').checked ? ask : null);
+}
+
 /* ---------- Flow ---------- */
 const HAS_SHELF = /\s(onto|on to|on the|on|into|to)\s/i;
 
@@ -190,18 +226,20 @@ function showPreview(text, r) {
     showCard(`<div class="big">${r.code}</div><div>${r.oldValue || '(blank)'}</div>
               <div class="old">${r.tab} · row ${r.row}</div>${e.html}`);
     const where = (r.oldValue || '').trim();
-    speak(sayCode(r.code) + (where && !/add.?location/i.test(where)
-      ? ' is on ' + sayShelf(where) : ' has no shelf yet') + '. ' + e.say);
+    if (!where || /^add.?locatio/i.test(where)) return askForShelf(r, e);
+    speak(sayCode(r.code) + ' is on ' + sayShelf(where) + '. ' + e.say);
     return;
   }
   const note = r.mode === 'move' ? 'MOVE: replaces all' : r.mode === 'replace' ? 'replaces' : r.mode === 'append' ? 'adds to' : 'already there';
+  const e = ebayText(r.ebay);
   showCard(`<div class="big">${r.code} → ${r.newValue}</div>
-            <div class="old">was: ${r.oldValue || '(blank)'} · ${note} · ${r.tab}</div>
+            <div class="old">was: ${r.oldValue || '(blank)'} · ${note} · ${r.tab}</div>${e.html}
             ${r.mode === 'already' ? '' : '<button id="save">Save</button>'}`);
-  speak(r.mode === 'already'
+  speak((r.mode === 'already'
     ? sayCode(r.code) + ' is already on ' + sayShelf(r.shelf)
     : (r.mode === 'move' ? 'Move ' : '') + sayCode(r.code) + ' to ' + sayShelf(r.shelf) +
-      (r.mode === 'move' ? ', replacing ' + sayShelf(r.oldValue) : r.mode === 'append' ? ', added to ' + sayShelf(r.oldValue) : '') + '. Tap save.');
+      (r.mode === 'move' ? ', replacing ' + sayShelf(r.oldValue) : r.mode === 'append' ? ', added to ' + sayShelf(r.oldValue) : '') + '.') +
+      ' ' + e.say + (r.mode === 'already' ? '' : ' Tap save.'));
   const b = $('save'); if (b) b.onclick = () => save(pendingPhrase);
 }
 
@@ -210,10 +248,12 @@ function save(text) {
   call('applyUpdate', text).then(r => {
     if (r.unknownShelf) return askDidYouMean(text, r);
     const already = r.mode === 'already';
+    const e = ebayText(r.ebay);
     showCard(`<div class="big">✓ ${r.code} → ${r.newValue}</div>
-              <div class="old">${already ? 'Already on that shelf. Nothing changed.' : 'Saved and logged.'}</div>`);
-    speak(already ? sayCode(r.code) + ' was already there. Nothing changed.'
-                  : (r.mode === 'move' ? 'Moved. ' : 'Saved. ') + sayCode(r.code) + ' on ' + sayShelf(r.newValue));
+              <div class="old">${already ? 'Already on that shelf. Nothing changed.' : 'Saved and logged.'}</div>${e.html}`);
+    speak((already ? sayCode(r.code) + ' was already there. Nothing changed.'
+                   : (r.mode === 'move' ? 'Moved. ' : 'Saved. ') + sayCode(r.code) + ' on ' + sayShelf(r.newValue) + '.') +
+          ' ' + e.say);
     if (!already) addHistory(r);
     $('phrase').value = '';
   }).catch(showError);
