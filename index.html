@@ -48,6 +48,7 @@
   </div>
   <label><input type="checkbox" id="auto"> Save right away without asking</label>
   <label><input type="checkbox" id="voice"> Read results out loud</label>
+  <div class="row"><button class="small" id="ebayRefresh">↻ Refresh eBay listings</button></div>
 
   <div id="card"></div>
   <div id="history"></div>
@@ -146,6 +147,31 @@ $('mic').onclick = () => {
 $('check').onclick = () => handle($('phrase').value);
 $('phrase').onkeydown = e => { if (e.key === 'Enter') handle($('phrase').value); };
 
+
+/* ---------- eBay status ---------- */
+function money(p) { return p === '' || p == null ? '' : '$' + Number(p).toFixed(2).replace(/\.00$/, ''); }
+function ebayText(eb) {
+  if (!eb || !eb.available) {
+    return { html: eb && eb.error ? `<div class="old">eBay: ${eb.error}</div>` : '', say: '' };
+  }
+  const when = eb.refreshed ? ` · eBay checked ${eb.refreshed.slice(11)}` : '';
+  if (!eb.listed) {
+    return { html: `<div style="margin-top:8px;font-weight:600">Not listed on eBay</div><div class="old">${when.slice(3)}</div>`,
+             say: 'Not listed on eBay.' };
+  }
+  const ls = eb.listings;
+  const lines = ls.map(l => {
+    const bin = l.bin ? ` · label bin ${l.bin}` + (l.binMatches === false ? ' ⚠ differs' : '') : '';
+    return `<div><a href="${l.url}" target="_blank">${money(l.price)} · qty ${l.qty}</a>${bin}</div>
+            <div class="old">${l.sku}</div>`;
+  }).join('');
+  let say = ls.length > 1 ? `Listed on eBay ${ls.length} times.` :
+            'Listed on eBay' + (ls[0].price !== '' ? ' for ' + money(ls[0].price).replace('$', '') + ' dollars' : '') + '.';
+  const off = ls.filter(l => l.binMatches === false);
+  if (off.length) say += ' But the eBay label says ' + sayShelf(off[0].bin) + '.';
+  return { html: `<div style="margin-top:8px;font-weight:600">Listed on eBay</div>${lines}<div class="old">${when.slice(3)}</div>`, say: say };
+}
+
 /* ---------- Flow ---------- */
 const HAS_SHELF = /\s(onto|on to|on the|on|into|to)\s/i;
 
@@ -160,11 +186,12 @@ function showPreview(text, r) {
   pendingPhrase = text;
   if (r.unknownShelf) return askDidYouMean(text, r);
   if (r.lookup) {
+    const e = ebayText(r.ebay);
     showCard(`<div class="big">${r.code}</div><div>${r.oldValue || '(blank)'}</div>
-              <div class="old">${r.tab} · row ${r.row}</div>`);
+              <div class="old">${r.tab} · row ${r.row}</div>${e.html}`);
     const where = (r.oldValue || '').trim();
     speak(sayCode(r.code) + (where && !/add.?location/i.test(where)
-      ? ' is on ' + sayShelf(where) : ' has no shelf yet'));
+      ? ' is on ' + sayShelf(where) : ' has no shelf yet') + '. ' + e.say);
     return;
   }
   const note = r.mode === 'move' ? 'MOVE: replaces all' : r.mode === 'replace' ? 'replaces' : r.mode === 'append' ? 'adds to' : 'already there';
@@ -233,6 +260,15 @@ function addHistory(r) {
   };
   $('history').prepend(div);
 }
+
+$('ebayRefresh').onclick = () => {
+  showCard('Refreshing eBay listings… (can take a minute)');
+  call('refreshEbayListings').then(r => {
+    showCard(`<div class="big">eBay: ${r.count} active listings</div>
+              <div class="old">${r.unmatched} with no readable code in the SKU · ${r.refreshed}</div>`);
+    speak('eBay refreshed. ' + r.count + ' active listings.');
+  }).catch(showError);
+};
 
 function showCard(html) { $('card').style.display = 'block'; $('card').innerHTML = html; }
 function showError(e) {
