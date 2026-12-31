@@ -227,30 +227,35 @@ function showPreview(text, r) {
   if (r.unknownShelf) return askDidYouMean(text, r);
   if (r.lookup) {
     const e = ebayText(r.ebay);
-    showCard(`<div class="big">${r.code}</div><div>${r.oldValue || '(blank)'}</div>
+    const lg = r.guessed ? `<div class="err">Heard "${r.heard}" — assumed EB.</div>` : '';
+    showCard(`<div class="big">${r.code}</div>${lg}<div>${r.oldValue || '(blank)'}</div>
               <div class="old">${r.tab} · row ${r.row}</div>${e.html}`);
     const where = (r.oldValue || '').trim();
     if (!where || /^add.?locatio/i.test(where)) return askForShelf(r, e);
     speak(sayCode(r.code) + ' is on ' + sayShelf(where) + '. ' + e.say);
     return;
   }
+  const guess = r.guessed
+    ? `<div class="err" style="margin-top:6px">Heard "${r.heard}" — assumed EB. Check the code before saving.</div>` : '';
+  const sayGuess = r.guessed ? 'I assumed E B. ' : '';
   const note = r.mode === 'move' ? 'MOVE: replaces all' : r.mode === 'replace' ? 'replaces' : r.mode === 'append' ? 'adds to' : 'already there';
   const e = ebayText(r.ebay);
   showCard(`<div class="big">${r.code} → ${r.newValue}</div>
-            <div class="old">was: ${r.oldValue || '(blank)'} · ${note} · ${r.tab}</div>${e.html}
+            <div class="old">was: ${r.oldValue || '(blank)'} · ${note} · ${r.tab}</div>${guess}${e.html}
             ${r.mode === 'already' ? '' : '<button id="save">Save</button>'}`);
-  speak((r.mode === 'already'
+  speak(sayGuess + (r.mode === 'already'
     ? sayCode(r.code) + ' is already on ' + sayShelf(r.shelf)
     : (r.mode === 'move' ? 'Move ' : '') + sayCode(r.code) + ' to ' + sayShelf(r.shelf) +
       (r.mode === 'move' ? ', replacing ' + sayShelf(r.oldValue) : r.mode === 'append' ? ', added to ' + sayShelf(r.oldValue) : '') + '.') +
       ' ' + e.say + (r.mode === 'already' ? '' : ' Tap save.'));
-  const b = $('save'); if (b) b.onclick = () => save(pendingPhrase);
+  const b = $('save'); if (b) b.onclick = () => save(pendingPhrase, r.guessed);
 }
 
-function save(text) {
+function save(text, confirmGuess) {
   showCard('Saving…');
-  call('applyUpdate', text).then(r => {
+  call('applyUpdate', text, !!confirmGuess).then(r => {
     if (r.unknownShelf) return askDidYouMean(text, r);
+    if (r.needsConfirm) return showPreview(text, r);
     const already = r.mode === 'already';
     const e = ebayText(r.ebay);
     showCard(`<div class="big">✓ ${r.code} → ${r.newValue}</div>
